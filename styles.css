@@ -586,7 +586,7 @@ textarea {
   bottom: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: repeat(4, 1fr);
   padding: 8px 10px calc(var(--safe-b) + 8px);
   background: color-mix(in srgb, var(--card) 88%, transparent);
   -webkit-backdrop-filter: blur(20px);
@@ -936,3 +936,32 @@ body.row-open .snap {
 .swipe.armed .del-btn {
   visibility: visible;
 }
+
+/* ---------- feedback ---------- */
+.faces { display: flex; justify-content: space-between; gap: 6px; margin: 4px 0 14px; }
+.faces button { flex: 1; font-size: 28px; padding: 8px 0; border-radius: 14px; background: var(--bg); filter: grayscale(0.7); opacity: 0.75; transition: transform 0.15s; }
+.faces button.on { filter: none; opacity: 1; background: color-mix(in srgb, var(--primary) 12%, var(--bg)); transform: scale(1.08); }
+.switch small { margin-top: 2px; }
+.fb-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 14px; }
+.fb-status { font-size: 12px; font-weight: 650; color: var(--muted); white-space: nowrap; }
+.fb-status.st-useful, .fb-status.st-done { color: var(--good); }
+.fb-status.st-failed { color: #dc2626; }
+.fb-q { margin: 10px 0 0; font-size: 15px; white-space: pre-wrap; }
+.fb-q span { display: block; font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 2px; }
+.fb-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+.fb-actions button { background: var(--bg); border-radius: 12px; padding: 9px 4px; font-size: 13px; font-weight: 650; }
+.fb-actions button.on { background: var(--primary); color: var(--on-primary); }
+.fb-filters { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
+.fb-filters::-webkit-scrollbar { display: none; }
+.fb-filters button { flex: none; background: var(--card); border-radius: 99px; padding: 7px 12px; font-size: 13px; font-weight: 650; }
+.fb-filters button span { margin-left: 6px; color: var(--muted); font-weight: 600; }
+.fb-filters button.on { background: var(--primary); color: var(--on-primary); }
+.fb-filters button.on span { color: inherit; opacity: 0.75; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.stat-grid div { background: var(--bg); border-radius: 14px; padding: 10px 4px; }
+.stat-grid b { display: block; font-size: 24px; }
+.stat-grid span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.owner-link { display: block; margin: 8px auto 20px; font-size: 13px; color: var(--muted); text-decoration: underline; }
+button.link { font: inherit; padding: 0; }
+.welcome-steps { padding-left: 20px; margin: 0 0 12px; }
+.welcome-steps li { margin-bottom: 8px; }

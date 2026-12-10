@@ -37,3 +37,10 @@ Change files, bump `VERSION` in `sw.js`, push. The phone picks up the new versio
 ```bash
 python3 -m http.server 8731
 ```
+
+## Feedback from friends
+
+The **Feedback** tab lets friends share the app, rate it and say what they like, dislike or want changed.
+Feedback goes to a free Google Apps Script web app (`apps-script/Code.gs`) that writes to a Google Sheet in the owner's Drive.
+The owner connects it once via Feedback → "Are you Jakob? Open the inbox"; only the phone with the owner code can read and triage it (Useful / Not useful / Done).
+Friends can also leave anonymous daily usage counts on (meals per type, no food, photos or names). Meals never leave the phone.

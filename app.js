@@ -1,6 +1,7 @@
 import * as db from "./db.js";
 import * as P from "./planner.js";
 import { analyzeFood, getKey, setKey, testKey, lastModel } from "./gemini.js";
+import * as FB from "./feedback.js";
 
 // ---------------------------------------------------------------- state & storage
 
@@ -163,6 +164,7 @@ $$(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 function render() {
   if (S.tab === "today") return renderToday();
   if (S.tab === "plan") return renderPlan();
+  if (S.tab === "feedback") return renderFeedback();
   return renderSettings();
 }
 
@@ -1165,6 +1167,12 @@ function renderSettings() {
     </div>
 
     <div class="card">
+      <h2>📤 Share with friends</h2>
+      <p class="muted small" style="margin-top:-4px">Free for them too. Their meals stay on their own phone.</p>
+      <button class="btn secondary" id="share-app">Share MacroSnap</button>
+    </div>
+
+    <div class="card">
       <h2>📱 Add to your Home Screen</h2>
       <p class="small muted" style="margin:0">In Safari, tap <b>Share</b> → <b>Add to Home Screen</b>. MacroSnap then opens full-screen like a normal app.</p>
     </div>
@@ -1193,6 +1201,8 @@ function renderSettings() {
       status.innerHTML = `<span class="over">${esc(e.message)}</span>`;
     }
   };
+
+  $("#share-app").onclick = shareApp;
 
   $("#export").onclick = async () => {
     const data = {
@@ -1264,6 +1274,437 @@ $("#import-input").addEventListener("change", async (ev) => {
   }
 });
 
+// ---------------------------------------------------------------- FEEDBACK & SHARING
+
+const FACES = ["😞", "😕", "😐", "🙂", "😍"];
+const STATUS_LABEL = {
+  sending: "⏳ Waiting to send",
+  failed: "⚠️ Couldn't be sent",
+  new: "📬 Sent to Jakob",
+  useful: "👍 Jakob found this useful",
+  "not useful": "🙏 Jakob read it",
+  done: "✅ Jakob changed this in the app",
+};
+S.fbFilter = "new";
+S.inbox = null; // { items, stats, sheet } once loaded (owner only)
+
+async function shareApp() {
+  const url = FB.shareLink();
+  const text =
+    "I'm using MacroSnap: snap a photo of your food and it counts calories, protein, carbs and fat. Free, no account. Open it in Safari, tap Share → Add to Home Screen, then add a free Gemini key in Settings.";
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: "MacroSnap", text, url });
+      return;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast("Link copied, paste it in a chat");
+  } catch {
+    prompt("Copy this link", url);
+  }
+}
+
+const fbDate = (iso) => {
+  const d = new Date(iso);
+  return isNaN(d)
+    ? ""
+    : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) +
+        " " +
+        d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+};
+
+function renderFeedback() {
+  const owner = !!FB.ownerCode();
+  const sent = FB.sentItems();
+  let rating = 0;
+
+  $("#view").innerHTML = `
+    <div class="top"><div><h1>Feedback</h1><div class="sub">${owner ? "Your inbox and your friends' ideas" : "Tell Jakob what you'd change"}</div></div></div>
+
+    ${owner ? `<div id="inbox"><div class="card"><p class="muted small" style="margin:0">Loading your inbox…</p></div></div>` : ""}
+
+    <div class="card">
+      <h2>📤 Share with friends</h2>
+      <p class="muted small" style="margin-top:-4px">Send MacroSnap to a friend. It's free for them too: each person uses their own free Gemini key, and their meals stay on their own phone.</p>
+      <button class="btn" id="share">Share MacroSnap</button>
+    </div>
+
+    <div class="card">
+      <h2>💬 Give feedback</h2>
+      <p class="muted small" style="margin-top:-4px">What works, what's annoying, what's missing? It goes straight to Jakob.</p>
+      <div class="faces" id="faces">${FACES.map((f, i) => `<button data-rate="${i + 1}" aria-label="${i + 1} of 5">${f}</button>`).join("")}</div>
+      <label class="field"><span>What do you like?</span><textarea id="fb-likes" rows="2" placeholder="e.g. the photo analysis is fast"></textarea></label>
+      <label class="field"><span>What don't you like?</span><textarea id="fb-dislikes" rows="2" placeholder="e.g. I can't find where to change my goal"></textarea></label>
+      <label class="field"><span>What would you change or add?</span><textarea id="fb-change" rows="3" placeholder="e.g. a barcode scanner, water tracking…"></textarea></label>
+      <label class="field"><span>Your name (optional)</span><input type="text" id="fb-name" value="${esc(FB.myName())}" placeholder="So Jakob knows who it's from" autocomplete="given-name"></label>
+      <button class="btn" id="fb-send">Send feedback</button>
+    </div>
+
+    ${
+      sent.length
+        ? `<div class="section-title">Your feedback</div>
+      ${sent
+        .map(
+          (s) => `<div class="card fb-mine">
+        <div class="fb-head"><span>${s.rating ? FACES[s.rating - 1] : "💬"} ${esc(fbDate(s.time))}</span><span class="fb-status st-${esc(String(s.status).replace(" ", "-"))}">${esc(STATUS_LABEL[s.status] || s.status)}</span></div>
+        <p class="small" style="margin:6px 0 0">${esc([s.likes, s.dislikes, s.change].filter(Boolean).join(" · "))}</p></div>`,
+        )
+        .join("")}`
+        : ""
+    }
+
+    <div class="card">
+      <h2>🔒 Privacy</h2>
+      <p class="muted small" style="margin-top:-4px">Your meals, photos, goals and key never leave this phone. Nobody can see what you eat, not even Jakob.</p>
+      <label class="switch"><span>Share anonymous usage counts<small class="muted" style="display:block;font-weight:400">Only numbers like "3 meals today, 2 by photo", once in a while, without your name.</small></span><input type="checkbox" id="stats-on" ${FB.statsOn() ? "checked" : ""}></label>
+    </div>
+
+    <button class="owner-link" id="owner">${owner ? "Inbox settings" : "Are you Jakob? Open the inbox"}</button>`;
+
+  $("#share").onclick = shareApp;
+  $$("#faces button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        rating = Number(b.dataset.rate);
+        $$("#faces button").forEach((x) =>
+          x.classList.toggle("on", Number(x.dataset.rate) === rating),
+        );
+      }),
+  );
+  $("#fb-send").onclick = async () => {
+    const likes = $("#fb-likes").value,
+      dislikes = $("#fb-dislikes").value,
+      change = $("#fb-change").value,
+      name = $("#fb-name").value;
+    if (!likes.trim() && !dislikes.trim() && !change.trim())
+      return toast("Write at least one thing first");
+    FB.setMyName(name.trim());
+    $("#fb-send").disabled = true;
+    const sentNow = await FB.sendFeedback({
+      name,
+      rating,
+      likes,
+      dislikes,
+      change,
+    });
+    toast(
+      sentNow
+        ? "Thanks! Sent to Jakob 🙌"
+        : "Thanks! It will be sent as soon as possible",
+    );
+    if (S.tab === "feedback") renderFeedback();
+  };
+  $("#stats-on").onchange = (e) => {
+    FB.setStatsOn(e.target.checked);
+    toast(e.target.checked ? "Thanks for helping!" : "Usage counts turned off");
+  };
+  $("#owner").onclick = openOwner;
+
+  if (sent.length)
+    FB.refreshMine().then(() => {
+      if (S.tab !== "feedback") return;
+      const changed = FB.sentItems().some(
+        (s, i) => s.status !== sent[i]?.status,
+      );
+      if (changed) renderFeedback();
+    });
+  if (owner) loadInbox();
+}
+
+// ---- owner inbox
+
+async function loadInbox(force) {
+  if (!S.inbox || force) {
+    try {
+      S.inbox = await FB.listInbox();
+    } catch (e) {
+      const box = $("#inbox");
+      if (box)
+        box.innerHTML = `<div class="card"><p class="small over" style="margin:0">Couldn't load the inbox: ${esc(e.message)}</p><button class="btn secondary" id="inbox-retry" style="margin-top:10px">Try again</button></div>`;
+      $("#inbox-retry")?.addEventListener("click", () => loadInbox(true));
+      return;
+    }
+  }
+  drawInbox();
+}
+
+function usageSummary(stats) {
+  const today = S.today;
+  const weekAgo = P.addDays(today, -6);
+  const users = new Set(stats.map((r) => r.user));
+  const week = stats.filter((r) => r.day >= weekAgo && r.day <= today);
+  const sum = (k) => week.reduce((a, r) => a + (r[k] || 0), 0);
+  const latest = {};
+  for (const r of stats) latest[r.user] = r;
+  const L = Object.values(latest);
+  return {
+    total: users.size,
+    today: new Set(
+      stats.filter((r) => r.day === today && r.meals > 0).map((r) => r.user),
+    ).size,
+    week: new Set(week.filter((r) => r.meals > 0).map((r) => r.user)).size,
+    meals: sum("meals"),
+    photo: sum("photo"),
+    text: sum("text"),
+    manual: sum("manual"),
+    withKey: L.filter((r) => r.hasKey).length,
+    withPlan: L.filter((r) => r.hasPlan).length,
+  };
+}
+
+function drawInbox() {
+  const box = $("#inbox");
+  if (!box || !S.inbox) return;
+  const items = S.inbox.items || [];
+  const u = usageSummary(S.inbox.stats || []);
+  const count = (f) =>
+    f === "all" ? items.length : items.filter((i) => i.status === f).length;
+  const filters = [
+    ["new", "New"],
+    ["useful", "Useful"],
+    ["not useful", "Not useful"],
+    ["done", "Done"],
+    ["all", "All"],
+  ];
+  const shown = items.filter(
+    (i) => S.fbFilter === "all" || i.status === S.fbFilter,
+  );
+  const pct = (n) => (u.meals ? Math.round((n / u.meals) * 100) + "%" : "–");
+
+  box.innerHTML = `
+    <div class="card">
+      <h2>📊 How friends use it</h2>
+      <div class="stat-grid">
+        <div><b>${u.today}</b><span>active today</span></div>
+        <div><b>${u.week}</b><span>active this week</span></div>
+        <div><b>${u.total}</b><span>people in total</span></div>
+      </div>
+      <p class="small" style="margin:12px 2px 0"><b>${fmt(u.meals)}</b> meals logged this week · 📷 ${pct(u.photo)} photo · ✍️ ${pct(u.text)} described · ➕ ${pct(u.manual)} manual</p>
+      <p class="muted small" style="margin:6px 2px 0">${u.withKey} of ${u.total} added a Gemini key · ${u.withPlan} made a bulk/cut plan</p>
+    </div>
+
+    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Inbox <button class="pill-btn" id="inbox-refresh" style="font-size:13px;padding:5px 12px">Refresh</button></div>
+    <div class="fb-filters">${filters
+      .map(
+        ([f, l]) =>
+          `<button data-f="${f}" class="${S.fbFilter === f ? "on" : ""}">${l}<span>${count(f)}</span></button>`,
+      )
+      .join("")}</div>
+    ${
+      shown.length
+        ? shown
+            .map(
+              (i) => `<div class="card fb-item" data-id="${esc(i.id)}">
+        <div class="fb-head"><b>${esc(i.name || "Anonymous")}</b><span class="muted small">${i.rating ? FACES[i.rating - 1] + " " : ""}${esc(fbDate(i.time))}</span></div>
+        ${i.likes ? `<p class="fb-q"><span>👍 Likes</span>${esc(i.likes)}</p>` : ""}
+        ${i.dislikes ? `<p class="fb-q"><span>👎 Doesn't like</span>${esc(i.dislikes)}</p>` : ""}
+        ${i.change ? `<p class="fb-q"><span>✏️ Would change</span>${esc(i.change)}</p>` : ""}
+        <div class="fb-actions">
+          <button data-mark="useful" class="${i.status === "useful" ? "on" : ""}">👍 Useful</button>
+          <button data-mark="not useful" class="${i.status === "not useful" ? "on" : ""}">👎 Not useful</button>
+          <button data-mark="done" class="${i.status === "done" ? "on" : ""}">✅ Done</button>
+        </div></div>`,
+            )
+            .join("")
+        : `<div class="empty" style="padding:24px 10px"><div class="big">📭</div>${items.length ? "Nothing here." : "No feedback yet. Share the app with friends to get some."}</div>`
+    }`;
+
+  $("#inbox-refresh").onclick = () => loadInbox(true);
+  $$(".fb-filters button").forEach(
+    (b) => (b.onclick = () => ((S.fbFilter = b.dataset.f), drawInbox())),
+  );
+  $$(".fb-item [data-mark]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const id = b.closest(".fb-item").dataset.id;
+        const item = items.find((x) => x.id === id);
+        const before = item.status;
+        const status = before === b.dataset.mark ? "new" : b.dataset.mark; // tap again to undo
+        item.status = status;
+        drawInbox();
+        try {
+          await FB.markItem(id, status);
+          if (status !== "new")
+            toast(`Marked as ${status}`, {
+              label: "Undo",
+              run: async () => {
+                item.status = before;
+                drawInbox();
+                await FB.markItem(id, before).catch(() => {});
+              },
+            });
+        } catch (e) {
+          item.status = before;
+          drawInbox();
+          toast("Couldn't save: " + e.message);
+        }
+      }),
+  );
+}
+
+// ---- owner setup (Jakob only)
+
+function openOwner() {
+  const owner = !!FB.ownerCode();
+  if (owner) {
+    openSheet(
+      "Inbox settings",
+      `
+      <p class="small">This phone is the owner of the feedback inbox. Feedback and usage counts are stored in a Google Sheet in your own Google Drive${S.inbox?.sheet ? ` (<a class="link" href="${esc(S.inbox.sheet)}" target="_blank" rel="noopener">open the sheet</a>)` : ""}.</p>
+      <label class="field"><span>Owner code (to open the inbox on another phone)</span><input type="text" readonly value="${esc(FB.ownerCode())}" onclick="this.select()"></label>
+      <button class="btn secondary" id="o-copy">Copy owner code</button>
+      <button class="btn danger" id="o-leave">Close the inbox on this phone</button>`,
+      (sheet) => {
+        $("#o-copy", sheet).onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(FB.ownerCode());
+            toast("Owner code copied, keep it somewhere safe");
+          } catch {}
+        };
+        $("#o-leave", sheet).onclick = () => {
+          if (
+            !confirm(
+              "Close the inbox on this phone? Keep your owner code to open it again.",
+            )
+          )
+            return;
+          FB.setOwnerCode("");
+          S.inbox = null;
+          closeSheet();
+          renderFeedback();
+        };
+      },
+    );
+    return;
+  }
+
+  let script = "";
+  fetch("apps-script/Code.gs")
+    .then((r) => r.text())
+    .then((t) => (script = t))
+    .catch(() => {});
+  const hasInbox = !!FB.inboxUrl();
+  openSheet(
+    "Your feedback inbox",
+    `
+    <p class="small">Your friends' feedback goes to a free Google Sheet in <b>your own</b> Google Drive. Only this phone can read it. Set it up once (easiest on a computer):</p>
+    <ol class="small" style="padding-left:20px;margin:0 0 12px">
+      <li><button class="link" id="o-script">Copy the inbox script</button></li>
+      <li>Open <a class="link" href="https://script.new" target="_blank" rel="noopener">script.new</a> (with your own Google account), paste it over the sample code and press Save</li>
+      <li><b>Deploy → New deployment</b> → type <b>Web app</b>, Execute as <b>Me</b>, Who has access <b>Anyone</b> → Deploy → allow access</li>
+      <li>Copy the <b>Web app URL</b> and paste it here</li>
+    </ol>
+    <label class="field"><span>Web app URL</span><input type="text" id="o-url" value="${esc(FB.inboxUrl())}" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" spellcheck="false"></label>
+    <button class="btn" id="o-connect">Connect inbox</button>
+    <p class="small" id="o-status" style="margin:10px 4px 0"></p>
+    ${
+      hasInbox
+        ? `<div class="section-title" style="margin-top:18px">Already set up?</div>
+    <label class="field"><span>Owner code</span><input type="text" id="o-code" placeholder="Your owner code" autocapitalize="off" spellcheck="false"></label>
+    <button class="btn secondary" id="o-open">Open inbox with code</button>`
+        : ""
+    }`,
+    (sheet) => {
+      const status = $("#o-status", sheet);
+      $("#o-script", sheet).onclick = async () => {
+        if (!script) return toast("Still loading, tap again");
+        try {
+          await navigator.clipboard.writeText(script);
+          toast("Script copied ✓");
+        } catch {
+          prompt("Copy this script", script);
+        }
+      };
+      $("#o-connect", sheet).onclick = async () => {
+        const url = $("#o-url", sheet).value.trim();
+        if (
+          !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)
+        )
+          return (status.innerHTML = `<span class="over">That doesn't look like a Web app URL. It starts with https://script.google.com/macros/s/ and ends with /exec</span>`);
+        status.innerHTML = `<span class="muted">Connecting…</span>`;
+        try {
+          await FB.claimInbox(url, FB.newOwnerCode());
+          closeSheet();
+          toast("Inbox connected ✓");
+          await syncFeedback();
+          renderFeedback();
+        } catch (e) {
+          status.innerHTML = `<span class="over">${esc(e.message)}</span>`;
+        }
+      };
+      $("#o-open", sheet)?.addEventListener("click", async () => {
+        const code = $("#o-code", sheet).value.trim();
+        if (!code) return;
+        FB.setOwnerCode(code);
+        try {
+          S.inbox = await FB.listInbox();
+          closeSheet();
+          renderFeedback();
+        } catch (e) {
+          FB.setOwnerCode("");
+          status.innerHTML = `<span class="over">${esc(e.message)}</span>`;
+        }
+      });
+    },
+  );
+}
+
+// ---- background: send queued feedback + anonymous counts
+
+async function syncFeedback() {
+  try {
+    await FB.flushQueue();
+    if (!FB.statsOn() || !FB.inboxUrl()) return;
+    const all = await db.allEntries();
+    const today = all.filter((e) => e.day === S.today && !e.status);
+    const kind = (e) =>
+      e.text ? "text" : e.thumb || e.items?.length ? "photo" : "manual";
+    FB.sendStats({
+      day: S.today,
+      meals: today.length,
+      photo: today.filter((e) => kind(e) === "photo").length,
+      text: today.filter((e) => kind(e) === "text").length,
+      manual: today.filter((e) => kind(e) === "manual").length,
+      daysUsed: new Set(all.map((e) => e.day)).size,
+      hasKey: !!getKey(),
+      hasPlan: S.phases.length > 0,
+    });
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncFeedback();
+});
+window.addEventListener("online", syncFeedback);
+
+// ---- first start: a short welcome for friends who just opened the link
+
+function maybeWelcome() {
+  if (load("ms.welcomed", false) || getKey()) return;
+  save("ms.welcomed", true);
+  const standalone =
+    navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  openSheet(
+    "Welcome to MacroSnap 👋",
+    `
+    <p class="small" style="margin-top:0">Snap a photo of your food and see the calories, protein, carbs and fat. Free, no account.</p>
+    <ol class="small welcome-steps">
+      ${standalone ? "" : `<li><b>Add it to your Home Screen:</b> in Safari tap Share → Add to Home Screen, then open it from there.</li>`}
+      <li><b>Get your free Gemini key</b> (1 minute) and paste it in Settings. That's what reads your photos.</li>
+      <li><b>Set your goal</b> in Plan: calories and protein, or a bulk/cut plan.</li>
+    </ol>
+    <p class="muted small">Your meals stay on your phone. Ideas or annoyances? Tell Jakob in the Feedback tab.</p>
+    <button class="btn" id="w-key">Add my free key</button>
+    <button class="btn secondary" id="w-later">Look around first</button>`,
+    (sheet) => {
+      $("#w-key", sheet).onclick = () => (closeSheet(), setTab("settings"));
+      $("#w-later", sheet).onclick = closeSheet;
+    },
+  );
+}
 // ---------------------------------------------------------------- start
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
@@ -1272,3 +1713,5 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
 navigator.storage?.persist?.().catch(() => {});
 setTab("today");
 resumePending();
+syncFeedback();
+maybeWelcome();
