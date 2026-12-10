@@ -879,3 +879,60 @@ input[type="date"] {
     opacity: 0.4;
   }
 }
+
+/* swipe left to delete */
+.swipe {
+  position: relative;
+  margin-bottom: 10px;
+  border-radius: 18px;
+  overflow: hidden;
+}
+.swipe .meal {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 0;
+  transition: transform 0.22s ease;
+  touch-action: pan-y;
+}
+.del-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 120px;
+  padding-left: 28px;
+  border-radius: 0 18px 18px 0;
+  background: #ef4444;
+  color: #fff;
+  font-weight: 700;
+  font-size: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+.del-btn span {
+  font-size: 13px;
+}
+.toast-btn {
+  margin-left: 10px;
+  font-weight: 800;
+  color: inherit;
+  text-decoration: underline;
+}
+
+body.row-open .snap {
+  opacity: 0;
+  pointer-events: none;
+}
+.snap {
+  transition: transform 0.1s, opacity 0.2s;
+}
+
+.del-btn {
+  visibility: hidden;
+}
+.swipe.armed .del-btn {
+  visibility: visible;
+}

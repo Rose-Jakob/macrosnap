@@ -73,12 +73,31 @@ const shortDate = (key) =>
     month: "short",
   });
 
-function toast(msg) {
+function toast(msg, action) {
   const t = $("#toast");
-  t.textContent = msg;
+  t.innerHTML = esc(msg) + (action ? ` <button class="toast-btn">${esc(action.label)}</button>` : "");
   t.hidden = false;
+  if (action)
+    $(".toast-btn", t).onclick = () => {
+      t.hidden = true;
+      action.run();
+    };
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 2200);
+  toast.timer = setTimeout(() => (t.hidden = true), action ? 5000 : 2200);
+}
+
+/** Remove a meal, with a 5-second Undo. */
+async function deleteMeal(entry) {
+  await db.deleteEntry(entry.id);
+  closeSheet();
+  renderToday();
+  toast("Meal deleted", {
+    label: "Undo",
+    run: async () => {
+      await db.putEntry(entry);
+      renderToday();
+    },
+  });
 }
 
 function ring(value, target, color, size, stroke, center = "") {
@@ -215,7 +234,7 @@ async function renderToday() {
   };
 
   const meals = entries.length
-    ? entries.map(row).join("")
+    ? entries.map((e) => `<div class="swipe" data-swipe="${esc(e.id)}"><button class="del-btn" data-delete="${esc(e.id)}">🗑<span>Delete</span></button>${row(e)}</div>`).join("")
     : `<div class="empty"><div class="big">📸</div>No food logged ${S.day === S.today ? "yet today" : "on this day"}.<br>Tap the camera button to snap your meal.</div>`;
 
   $("#view").innerHTML = `
@@ -258,6 +277,7 @@ async function renderToday() {
   $$("[data-entry]").forEach(
     (b) =>
       (b.onclick = () => {
+        if (b.dataset.swiped) return; // a tap on an opened row only closes it
         const e = entries.find((x) => x.id === b.dataset.entry);
         if (e.status === "pending") {
           if (!inFlight.has(e.id)) processEntry(e.id);
@@ -268,6 +288,76 @@ async function renderToday() {
         openEntryEditor(e);
       }),
   );
+  $$("[data-delete]").forEach((b) => (b.onclick = () => deleteMeal(entries.find((x) => x.id === b.dataset.delete))));
+  $$("[data-swipe]").forEach(enableSwipe);
+  document.body.classList.remove("row-open");
+}
+
+// Swipe a meal to the left to show its Delete button (one open row at a time).
+const SWIPE_W = 92;
+function setOpen(row, open) {
+  row.style.transform = open ? `translateX(-${SWIPE_W}px)` : "";
+  row.dataset.open = open ? "1" : "";
+  const wrap = row.parentElement;
+  if (open) wrap.classList.add("armed");
+  else setTimeout(() => !row.dataset.open && wrap.classList.remove("armed"), 260);
+  document.body.classList.toggle("row-open", !!$("[data-swipe] .meal[data-open='1']"));
+}
+function closeSwipes(except) {
+  $$("[data-swipe] .meal").forEach((m) => m !== except && setOpen(m, false));
+}
+function swallowClick(row) {
+  row.dataset.swiped = "1";
+  setTimeout(() => (row.dataset.swiped = ""), 350);
+}
+function enableSwipe(wrap) {
+  const row = $(".meal", wrap);
+  let x0 = 0, y0 = 0, base = 0, dx = 0, dragging = false, decided = false;
+  row.addEventListener(
+    "touchstart",
+    (ev) => {
+      const t = ev.touches[0];
+      x0 = t.clientX;
+      y0 = t.clientY;
+      base = row.dataset.open ? -SWIPE_W : 0;
+      dx = 0;
+      dragging = false;
+      decided = false;
+    },
+    { passive: true },
+  );
+  row.addEventListener(
+    "touchmove",
+    (ev) => {
+      const t = ev.touches[0];
+      const mx = t.clientX - x0;
+      const my = t.clientY - y0;
+      if (!decided && (Math.abs(mx) > 8 || Math.abs(my) > 8)) {
+        decided = true;
+        dragging = Math.abs(mx) > Math.abs(my); // sideways = swipe, up/down = normal scrolling
+        if (dragging) {
+          closeSwipes(row);
+          wrap.classList.add("armed");
+        }
+      }
+      if (!dragging) return;
+      ev.preventDefault();
+      dx = mx;
+      row.style.transition = "none";
+      row.style.transform = `translateX(${Math.max(-SWIPE_W - 30, Math.min(0, base + dx))}px)`;
+    },
+    { passive: false },
+  );
+  row.addEventListener("touchend", () => {
+    row.style.transition = "";
+    if (dragging) {
+      swallowClick(row);
+      setOpen(row, base + dx < -SWIPE_W / 2);
+    } else if (row.dataset.open) {
+      swallowClick(row);
+      setOpen(row, false);
+    }
+  });
 }
 
 // A new day starts automatically: if you were looking at "today", jump to the new today.
@@ -536,11 +626,7 @@ function openFailed(e) {
           },
           { asNew: true },
         );
-      $("#del", sheet).onclick = async () => {
-        await db.deleteEntry(e.id);
-        closeSheet();
-        renderToday();
-      };
+      $("#del", sheet).onclick = () => deleteMeal(e);
     },
   );
 }
@@ -656,10 +742,7 @@ function openMealEditor(entry) {
       processEntry(e.id);
     };
     $("#delmeal", box).onclick = async () => {
-      if (!confirm("Delete this meal?")) return;
-      await db.deleteEntry(e.id);
-      closeSheet();
-      renderToday();
+      deleteMeal(entry);
     };
     $("#save", box).onclick = async () => {
       e.name = e.name.trim() || "Meal";
@@ -748,10 +831,7 @@ function openEntryEditor(entry, { asNew = false } = {}) {
         renderToday();
       };
       $("#e-del", sheet)?.addEventListener("click", async () => {
-        if (!confirm("Delete this meal?")) return;
-        await db.deleteEntry(e.id);
-        closeSheet();
-        renderToday();
+        deleteMeal(entry);
       });
     },
   );
