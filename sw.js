@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = "macrosnap-v6";
+const VERSION = "macrosnap-v7";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "db.js", "planner.js", "gemini.js", "feedback.js", "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
@@ -18,7 +18,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: "no-cache" }) // skip the browser's 10-minute cache so updates arrive right away
       .then((res) => {
         const copy = res.clone();
         caches.open(VERSION).then((c) => c.put(e.request, copy));
