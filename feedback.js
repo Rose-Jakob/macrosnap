@@ -182,7 +182,16 @@ export async function sendStats(snapshot) {
 // ---------------------------------------------------------------- owner (Jakob)
 
 export async function claimInbox(url, code) {
-  const data = await call({ action: "claim", code }, url);
+  let data;
+  try {
+    data = await call({ action: "claim", code }, url);
+  } catch (e) {
+    if (e.network)
+      throw new Error(
+        "Google didn't let MacroSnap in. In the script: Deploy → Manage deployments → pencil icon → set Who has access to Anyone (not Only myself) → Deploy. Then tap Connect again.",
+      );
+    throw e;
+  }
   setInboxUrl(url);
   setOwnerCode(code);
   return data;
