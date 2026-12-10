@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"
+    />
+    <meta
+      name="theme-color"
+      content="#f4f4f6"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#000000"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="MacroSnap" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="icons/icon-192.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="stylesheet" href="styles.css" />
+    <title>MacroSnap</title>
+  </head>
+  <body>
+    <main id="view" aria-live="polite"></main>
+
+    <button id="snap" class="snap" aria-label="Add food">
+      <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9Zm3 4.5a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"
+        />
+      </svg>
+    </button>
+
+    <nav class="tabbar" aria-label="Sections">
+      <button data-tab="today" class="tab active">
+        <span class="ti">🍽️</span><span>Today</span>
+      </button>
+            <button data-tab="plan" class="tab">
+        <span class="ti">🎯</span><span>Plan</span>
+      </button>
+      <button data-tab="settings" class="tab">
+        <span class="ti">⚙️</span><span>Settings</span>
+      </button>
+    </nav>
+
+    <div id="sheet-backdrop" class="backdrop" hidden></div>
+    <section
+      id="sheet"
+      class="sheet"
+      hidden
+      role="dialog"
+      aria-modal="true"
+    ></section>
+    <div id="toast" class="toast" hidden></div>
+
+    <input
+      id="cam-input"
+      type="file"
+      accept="image/*"
+      capture="environment"
+      hidden
+    />
+    <input id="lib-input" type="file" accept="image/*" hidden />
+    <input
+      id="import-input"
+      type="file"
+      accept="application/json,.json"
+      hidden
+    />
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
