@@ -5,7 +5,7 @@ export const VERSION = "1.4";
 
 // The inbox address. Filled in once the Apps Script is deployed; a share link with ?fb=<id>
 // or the owner setup on Jakob's phone can also provide it.
-const BUILT_IN = "";
+const BUILT_IN = "https://script.google.com/macros/s/AKfycbwDnVTphVxUHCwsuJnwfQi_Dd42WIhIhlSDxn24FMr0i2vvjNRlrmOGFQbzwBdqPHk/exec";
 
 const get = (k, d) => {
   try {
