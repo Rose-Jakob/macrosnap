@@ -149,10 +149,13 @@ function render() {
 
 // ---------------------------------------------------------------- TODAY
 
+const isDone = (e) => !e.status;
+
 async function renderToday() {
   const entries = await db.entriesForDay(S.day);
+  if (S.tab !== "today") return;
   const { targets: t, phase } = P.targetsOn(S.day, S.phases, S.profile, S.goal);
-  const sum = sumEntries(entries);
+  const sum = sumEntries(entries.filter(isDone));
   const left = t.calories - sum.calories;
   const next = P.nextPhase(S.day, S.phases);
 
@@ -185,20 +188,34 @@ async function renderToday() {
       <span style="flex:1">${P.PHASES[next.kind].label} starts ${shortDate(next.start)} · <span class="muted">daily goal until then</span></span><span class="muted">›</span></button>`;
   }
 
-  const meals = entries.length
-    ? entries
-        .map(
-          (e) => `<button class="meal" data-entry="${esc(e.id)}">
-        ${e.thumb ? `<img class="thumb" src="${e.thumb}" alt="">` : `<div class="thumb">🍽️</div>`}
+  const thumb = (e) =>
+    e.thumb
+      ? `<img class="thumb" src="${e.thumb}" alt="">`
+      : `<div class="thumb">${e.text ? "✍️" : "🍽️"}</div>`;
+  const time = (e) =>
+    `<span class="time">${new Date(e.time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>`;
+  const row = (e) => {
+    if (e.status === "pending")
+      return `<button class="meal pending" data-entry="${esc(e.id)}">${thumb(e)}
+        <div class="info"><div class="name">Analyzing…</div>
+          <div class="skel"><i></i><i></i></div>
+          <div class="muted small">You can close the app, it keeps going</div></div>
+        <div class="mini-spin"></div></button>`;
+    if (e.status === "error")
+      return `<button class="meal failed" data-entry="${esc(e.id)}">${thumb(e)}
+        <div class="info"><div class="name">Couldn't analyze</div>
+          <div class="muted small">${esc(e.error || "")}</div>
+          <div class="small" style="font-weight:650;margin-top:4px">Tap to retry or enter manually</div></div>${time(e)}</button>`;
+    return `<button class="meal" data-entry="${esc(e.id)}">${thumb(e)}
         <div class="info">
           <div class="name">${esc(e.name)}</div>
           <div class="kc">🔥 ${fmt(e.calories)} kcal</div>
           <div class="chips"><span><b class="c-p">P</b> ${fmt(e.protein)}g</span><span><b class="c-c">C</b> ${fmt(e.carbs)}g</span><span><b class="c-f">F</b> ${fmt(e.fat)}g</span></div>
-        </div>
-        <span class="time">${new Date(e.time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>
-      </button>`,
-        )
-        .join("")
+        </div>${time(e)}</button>`;
+  };
+
+  const meals = entries.length
+    ? entries.map(row).join("")
     : `<div class="empty"><div class="big">📸</div>No food logged ${S.day === S.today ? "yet today" : "on this day"}.<br>Tap the camera button to snap your meal.</div>`;
 
   $("#view").innerHTML = `
@@ -240,8 +257,16 @@ async function renderToday() {
   $$("[data-goto-plan]").forEach((b) => (b.onclick = () => setTab("plan")));
   $$("[data-entry]").forEach(
     (b) =>
-      (b.onclick = () =>
-        openEntryEditor(entries.find((e) => e.id === b.dataset.entry))),
+      (b.onclick = () => {
+        const e = entries.find((x) => x.id === b.dataset.entry);
+        if (e.status === "pending") {
+          if (!inFlight.has(e.id)) processEntry(e.id);
+          return toast("Still analyzing…");
+        }
+        if (e.status === "error") return openFailed(e);
+        if (e.items?.length) return openMealEditor(e);
+        openEntryEditor(e);
+      }),
   );
 }
 
@@ -255,10 +280,12 @@ function checkDayRollover() {
     render();
   }
 }
-document.addEventListener(
-  "visibilitychange",
-  () => document.visibilityState === "visible" && checkDayRollover(),
-);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  checkDayRollover();
+  resumePending();
+});
+window.addEventListener("online", resumePending);
 setInterval(checkDayRollover, 60000);
 
 /** Timestamp for a new entry on the selected day: now for today, noon for other days. */
@@ -291,9 +318,10 @@ for (const id of ["#cam-input", "#lib-input"]) {
     const file = ev.target.files?.[0];
     ev.target.value = "";
     if (!file) return;
+    closeSheet();
     try {
       const img = await prepareImage(file);
-      openAnalysis({ ...img });
+      startAnalysis({ upload: img.imageBase64, thumb: img.thumb });
     } catch (e) {
       toast("Could not read that photo");
       console.error(e);
@@ -330,10 +358,10 @@ function drawScaled(img, maxSide, quality) {
 
 async function prepareImage(file) {
   const { img, url } = await loadImage(file);
-  const upload = drawScaled(img, 1024, 0.85); // sent to Gemini
-  const thumb = drawScaled(img, 360, 0.7); // kept on the phone
+  const upload = drawScaled(img, 896, 0.8); // sent to Gemini: small = fast upload, still sharp enough
+  const thumb = drawScaled(img, 480, 0.72); // kept on the phone
   URL.revokeObjectURL(url);
-  return { imageBase64: upload.split(",")[1], preview: upload, thumb };
+  return { imageBase64: upload.split(",")[1], thumb };
 }
 
 function openDescribe() {
@@ -348,78 +376,197 @@ function openDescribe() {
       $("#go", sheet).onclick = () => {
         const text = ta.value.trim();
         if (!text) return ta.focus();
-        openAnalysis({ text });
+        closeSheet();
+        startAnalysis({ text });
       };
     },
   );
 }
 
-// ---------------------------------------------------------------- analysis result
+// ---------------------------------------------------------------- background analysis
+//
+// Like Cal AI: the photo goes straight into the day's list as "Analyzing…" and is filled in when Gemini answers.
+// The pending entry (with its photo) is stored on the phone, so if iOS cuts the connection because the app was
+// closed, the analysis simply starts again the next time the app is opened.
 
-function openAnalysis(input) {
-  const ctx = { input, note: "", result: null, mult: 1 };
-  openSheet("Your meal", `<div id="an"></div>`, (sheet) => run(sheet));
+const inFlight = new Set();
 
-  async function run(sheet) {
-    const box = $("#an", sheet);
-    box.innerHTML = `${input.preview ? `<img class="photo" src="${input.preview}" alt="">` : ""}
-      <div class="loading"><div class="spinner"></div>Analyzing your food…</div>`;
+async function startAnalysis({ upload = "", thumb = "", text = "" }) {
+  const e = {
+    id: uid(),
+    day: S.day,
+    time: timeForDay(),
+    name: text ? text.slice(0, 60) : "Meal",
+    status: "pending",
+    upload,
+    thumb,
+    text,
+    note: "",
+    attempts: 0,
+    items: [],
+    mult: 1,
+    calories: 0,
+    protein: 0,
+    carbs: 0,
+    fat: 0,
+    confidence: "",
+    notes: "",
+    details: "",
+  };
+  await db.putEntry(e);
+  if (S.tab !== "today") setTab("today");
+  else renderToday();
+  window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  processEntry(e.id);
+}
+
+function applyResult(e, r) {
+  e.items = r.items;
+  e.name = r.mealName;
+  e.confidence = r.confidence;
+  e.notes = r.notes;
+  recalc(e);
+}
+
+function recalc(e) {
+  const m = e.mult || 1;
+  const t = e.items.reduce(
+    (a, it) => ({
+      calories: a.calories + it.calories,
+      protein: a.protein + it.protein,
+      carbs: a.carbs + it.carbs,
+      fat: a.fat + it.fat,
+    }),
+    { calories: 0, protein: 0, carbs: 0, fat: 0 },
+  );
+  e.calories = r0(t.calories * m);
+  e.protein = r0(t.protein * m);
+  e.carbs = r0(t.carbs * m);
+  e.fat = r0(t.fat * m);
+  e.details = e.items
+    .map(
+      (it) =>
+        `${it.name}${it.portion ? ` (${it.portion})` : ""} · ${r0(it.calories * m)} kcal`,
+    )
+    .join("\n");
+}
+
+async function processEntry(id) {
+  if (inFlight.has(id)) return;
+  inFlight.add(id);
+  try {
+    const e = await db.getEntry(id);
+    if (!e || e.status !== "pending") return;
+    let r;
     try {
-      ctx.result = await analyzeFood({
-        imageBase64: input.imageBase64,
-        text: input.text,
-        note: ctx.note,
+      r = await analyzeFood({
+        imageBase64: e.upload || undefined,
+        text: e.text || undefined,
+        note: e.note || undefined,
       });
-      if (!$("#an")) return; // sheet closed meanwhile
-      if (!ctx.result.isFood) {
-        box.innerHTML = `${input.preview ? `<img class="photo" src="${input.preview}" alt="">` : ""}
-          <div class="card"><b>No food found in this photo.</b><p class="muted">${esc(ctx.result.notes)}</p></div>
-          <button class="btn secondary" id="manual">Enter it manually</button>`;
-        $("#manual", box).onclick = () => openEntryEditor(null);
+    } catch (err) {
+      const cur = await db.getEntry(id);
+      if (!cur) return;
+      cur.attempts = (cur.attempts || 0) + 1;
+      if (err.network && cur.attempts < 6) {
+        // Connection dropped (usually: app was closed). Stay "pending"; retried when the app is visible/online again.
+        await db.putEntry(cur);
+        if (
+          document.visibilityState === "visible" &&
+          navigator.onLine !== false
+        )
+          setTimeout(() => resumePending(), 2500);
         return;
       }
-      ctx.mult = 1;
-      draw(sheet);
-    } catch (e) {
-      if (!$("#an")) return;
-      box.innerHTML = `${input.preview ? `<img class="photo" src="${input.preview}" alt="">` : ""}
-        <div class="card"><b>Couldn't analyze this</b><p class="muted">${esc(e.message)}</p></div>
-        <button class="btn" id="retry">Try again</button>
-        <button class="btn secondary" id="manual">Enter it manually</button>`;
-      $("#retry", box).onclick = () => run(sheet);
-      $("#manual", box).onclick = () => openEntryEditor(null);
+      cur.status = "error";
+      cur.error = err.network ? "No connection to Google." : err.message;
+      await db.putEntry(cur);
+      return;
     }
+    const cur = await db.getEntry(id); // re-read: may have been deleted or edited meanwhile
+    if (!cur) return;
+    if (!r.isFood) {
+      cur.status = "error";
+      cur.error = "No food found. " + (r.notes || "");
+    } else {
+      applyResult(cur, r);
+      delete cur.status;
+      delete cur.error;
+      cur.attempts = 0;
+      if (document.visibilityState === "visible")
+        toast(`✓ ${cur.name} · ${fmt(cur.calories)} kcal`);
+    }
+    await db.putEntry(cur);
+  } finally {
+    inFlight.delete(id);
+    if (S.tab === "today") renderToday();
   }
+}
 
-  function totals() {
-    const t = ctx.result.items.reduce(
-      (a, it) => ({
-        calories: a.calories + it.calories,
-        protein: a.protein + it.protein,
-        carbs: a.carbs + it.carbs,
-        fat: a.fat + it.fat,
-      }),
-      { calories: 0, protein: 0, carbs: 0, fat: 0 },
-    );
-    return {
-      calories: t.calories * ctx.mult,
-      protein: t.protein * ctx.mult,
-      carbs: t.carbs * ctx.mult,
-      fat: t.fat * ctx.mult,
-    };
-  }
+async function resumePending() {
+  if (!getKey()) return;
+  const all = await db.allEntries();
+  for (const e of all)
+    if (e.status === "pending" && !inFlight.has(e.id)) processEntry(e.id);
+}
+
+function openFailed(e) {
+  openSheet(
+    "Couldn't analyze",
+    `${e.thumb ? `<img class="photo" src="${e.thumb}" alt="">` : e.text ? `<div class="card">${esc(e.text)}</div>` : ""}
+    <div class="card"><p class="muted" style="margin:0">${esc(e.error || "Something went wrong.")}</p></div>
+    <button class="btn" id="retry">Try again</button>
+    <button class="btn secondary" id="manual">Enter it manually</button>
+    <button class="btn danger" id="del">Delete</button>`,
+    (sheet) => {
+      $("#retry", sheet).onclick = async () => {
+        Object.assign(e, { status: "pending", error: "", attempts: 0 });
+        await db.putEntry(e);
+        closeSheet();
+        renderToday();
+        processEntry(e.id);
+      };
+      $("#manual", sheet).onclick = () =>
+        openEntryEditor(
+          {
+            ...e,
+            status: undefined,
+            error: undefined,
+            name: e.text ? e.text.slice(0, 60) : "",
+          },
+          { asNew: true },
+        );
+      $("#del", sheet).onclick = async () => {
+        await db.deleteEntry(e.id);
+        closeSheet();
+        renderToday();
+      };
+    },
+  );
+}
+
+// ---------------------------------------------------------------- meal editor (analyzed meals)
+
+function openMealEditor(entry) {
+  const e = {
+    ...entry,
+    items: entry.items.map((it) => ({ ...it })),
+    mult: entry.mult || 1,
+  };
+  let note = "";
+  openSheet("Your meal", `<div id="an"></div>`, draw);
 
   function draw(sheet) {
     const box = $("#an", sheet);
-    const r = ctx.result;
-    const itemHtml = r.items
+    recalc(e);
+    const itemHtml = e.items
       .map(
         (it, i) => `<div class="item" data-i="${i}">
         <div class="spread" style="margin-bottom:8px">
           <input type="text" data-f="name" value="${esc(it.name)}" aria-label="Food name">
           <button class="x" data-del aria-label="Remove">✕</button>
         </div>
-        <div class="muted small" style="margin:0 2px 8px">${esc(it.portion)}</div>
+        ${it.portion ? `<div class="muted small" style="margin:0 2px 8px">${esc(it.portion)}</div>` : ""}
         <div class="grid4">
           <label class="field"><span>kcal</span><input type="number" inputmode="decimal" data-f="calories" value="${r0(it.calories)}"></label>
           <label class="field"><span class="c-p">Protein</span><input type="number" inputmode="decimal" data-f="protein" value="${r0(it.protein)}"></label>
@@ -429,31 +576,38 @@ function openAnalysis(input) {
       )
       .join("");
 
-    box.innerHTML = `${input.preview ? `<img class="photo" src="${input.preview}" alt="">` : ""}
-      <label class="field"><span>Meal name</span><input type="text" id="mealname" value="${esc(r.mealName)}"></label>
+    box.innerHTML = `${e.thumb ? `<img class="photo" src="${e.thumb}" alt="">` : ""}
+      <label class="field"><span>Meal name</span><input type="text" id="mealname" value="${esc(e.name)}"></label>
       <div class="card" id="tot"></div>
-      <div class="spread" style="margin:4px 4px 10px"><b>What's in it</b><span class="conf ${r.confidence}">${r.confidence} confidence</span></div>
+      <h3 class="muted small" style="margin:4px 4px 8px">HOW MUCH DID YOU EAT?</h3>
+      <div class="mult">${[0.5, 0.75, 1, 1.5, 2]
+        .map(
+          (m) =>
+            `<button data-m="${m}" class="${m === e.mult ? "on" : ""}">${m === 0.5 ? "½" : m === 0.75 ? "¾" : m === 1.5 ? "1½" : m}×</button>`,
+        )
+        .join("")}</div>
+      <div class="spread" style="margin:18px 4px 10px"><b>What's in it</b>${e.confidence ? `<span class="conf ${e.confidence}">${e.confidence} confidence</span>` : ""}</div>
       ${itemHtml}
       <button class="btn secondary" id="additem">+ Add an item</button>
-      <h3 class="muted small" style="margin:18px 4px 8px">HOW MUCH DID YOU EAT?</h3>
-      <div class="mult">${[0.5, 0.75, 1, 1.5, 2].map((m) => `<button data-m="${m}" class="${m === ctx.mult ? "on" : ""}">${m === 0.5 ? "½" : m === 0.75 ? "¾" : m === 1.5 ? "1½" : m}×</button>`).join("")}</div>
-      ${r.notes ? `<p class="muted small" style="margin:14px 4px">💡 ${esc(r.notes)}</p>` : ""}
+      ${e.notes ? `<p class="muted small" style="margin:14px 4px">💡 ${esc(e.notes)}</p>` : ""}
       <label class="field" style="margin-top:14px"><span>Something wrong? Tell the AI and re-analyze</span>
-        <input type="text" id="note" placeholder="e.g. it was 200 g chicken, no sauce" value="${esc(ctx.note)}"></label>
+        <input type="text" id="note" placeholder="e.g. it was 200 g chicken, no sauce" value="${esc(note)}"></label>
       <button class="btn secondary" id="fix">Re-analyze with this note</button>
-      <div class="sticky-save"><button class="btn" id="save">Save to ${esc(dayTitle(S.day).toLowerCase() === "today" ? "today" : shortDate(S.day))}</button></div>`;
+      <label class="field" style="margin-top:14px"><span>Day</span><input type="date" id="e-day" value="${e.day}" max="${S.today}"></label>
+      <button class="btn danger" id="delmeal">Delete meal</button>
+      <div class="sticky-save"><button class="btn" id="save">Save</button></div>`;
 
     const updateTotals = () => {
-      const t = totals();
+      recalc(e);
       $("#tot", box).innerHTML =
-        `<div class="spread"><div><div class="kcal-big" style="font-size:34px">${fmt(t.calories)}</div><div class="kcal-label">kcal${ctx.mult !== 1 ? ` · ${ctx.mult}× portion` : ""}</div></div>
+        `<div class="spread"><div><div class="kcal-big" style="font-size:34px">${fmt(e.calories)}</div><div class="kcal-label">kcal${e.mult !== 1 ? ` · ${e.mult}× portion` : ""}</div></div>
         <div class="chips" style="font-size:15px;flex-direction:column;gap:2px;text-align:right">
-          <span><b class="c-p">Protein</b> ${fmt(t.protein)}g</span><span><b class="c-c">Carbs</b> ${fmt(t.carbs)}g</span><span><b class="c-f">Fat</b> ${fmt(t.fat)}g</span></div></div>`;
+          <span><b class="c-p">Protein</b> ${fmt(e.protein)}g</span><span><b class="c-c">Carbs</b> ${fmt(e.carbs)}g</span><span><b class="c-f">Fat</b> ${fmt(e.fat)}g</span></div></div>`;
     };
     updateTotals();
 
     $$(".item", box).forEach((el) => {
-      const it = r.items[Number(el.dataset.i)];
+      const it = e.items[Number(el.dataset.i)];
       $$("[data-f]", el).forEach((inp) =>
         inp.addEventListener("input", () => {
           it[inp.dataset.f] =
@@ -462,13 +616,13 @@ function openAnalysis(input) {
         }),
       );
       $("[data-del]", el).onclick = () => {
-        r.items.splice(Number(el.dataset.i), 1);
+        e.items.splice(Number(el.dataset.i), 1);
         draw(sheet);
       };
     });
-    $("#mealname", box).oninput = (e) => (r.mealName = e.target.value);
+    $("#mealname", box).oninput = (ev) => (e.name = ev.target.value);
     $("#additem", box).onclick = () => {
-      r.items.push({
+      e.items.push({
         name: "Extra item",
         portion: "",
         grams: 0,
@@ -480,35 +634,37 @@ function openAnalysis(input) {
       draw(sheet);
     };
     $$("[data-m]", box).forEach(
-      (b) =>
-        (b.onclick = () => ((ctx.mult = Number(b.dataset.m)), draw(sheet))),
+      (b) => (b.onclick = () => ((e.mult = Number(b.dataset.m)), draw(sheet))),
     );
-    $("#note", box).oninput = (e) => (ctx.note = e.target.value);
-    $("#fix", box).onclick = () => {
-      if (!ctx.note.trim()) return $("#note", box).focus();
-      run(sheet);
+    $("#note", box).oninput = (ev) => (note = ev.target.value);
+    $("#e-day", box).onchange = (ev) => {
+      if (ev.target.value && ev.target.value !== e.day) {
+        e.day = ev.target.value;
+        e.time = P.parseDay(e.day).getTime();
+      }
+    };
+    $("#fix", box).onclick = async () => {
+      if (!note.trim()) return $("#note", box).focus();
+      Object.assign(e, {
+        status: "pending",
+        note: [entry.note, note.trim()].filter(Boolean).join(". "),
+        attempts: 0,
+      });
+      await db.putEntry(e);
+      closeSheet();
+      renderToday();
+      processEntry(e.id);
+    };
+    $("#delmeal", box).onclick = async () => {
+      if (!confirm("Delete this meal?")) return;
+      await db.deleteEntry(e.id);
+      closeSheet();
+      renderToday();
     };
     $("#save", box).onclick = async () => {
-      const t = totals();
-      const details = r.items
-        .map(
-          (it) =>
-            `${it.name}${it.portion ? ` (${it.portion})` : ""} · ${r0(it.calories * ctx.mult)} kcal`,
-        )
-        .join("\n");
-      await db.putEntry({
-        id: uid(),
-        day: S.day,
-        time: timeForDay(),
-        name: r.mealName.trim() || "Meal",
-        details,
-        calories: r0(t.calories),
-        protein: r0(t.protein),
-        carbs: r0(t.carbs),
-        fat: r0(t.fat),
-        confidence: r.confidence,
-        thumb: input.thumb || "",
-      });
+      e.name = e.name.trim() || "Meal";
+      recalc(e);
+      await db.putEntry(e);
       closeSheet();
       toast("Saved ✓");
       renderToday();
@@ -518,8 +674,8 @@ function openAnalysis(input) {
 
 // ---------------------------------------------------------------- edit / manual entry
 
-function openEntryEditor(entry) {
-  const isNew = !entry;
+function openEntryEditor(entry, { asNew = false } = {}) {
+  const isNew = !entry || asNew;
   const e = entry || {
     id: uid(),
     day: S.day,
@@ -533,21 +689,21 @@ function openEntryEditor(entry) {
     confidence: "",
     thumb: "",
   };
+  const blank = !entry || asNew;
   openSheet(
     isNew ? "Add manually" : "Edit meal",
     `${e.thumb ? `<img class="photo" src="${e.thumb}" alt="">` : ""}
     <label class="field"><span>Name</span><input type="text" id="e-name" value="${esc(e.name)}" placeholder="e.g. Protein shake"></label>
     <div class="grid2">
-      <label class="field"><span>Calories (kcal)</span><input type="number" inputmode="decimal" id="e-cal" value="${isNew ? "" : r0(e.calories)}"></label>
-      <label class="field"><span class="c-p">Protein (g)</span><input type="number" inputmode="decimal" id="e-p" value="${isNew ? "" : r0(e.protein)}"></label>
-      <label class="field"><span class="c-c">Carbs (g)</span><input type="number" inputmode="decimal" id="e-c" value="${isNew ? "" : r0(e.carbs)}"></label>
-      <label class="field"><span class="c-f">Fat (g)</span><input type="number" inputmode="decimal" id="e-f" value="${isNew ? "" : r0(e.fat)}"></label>
+      <label class="field"><span>Calories (kcal)</span><input type="number" inputmode="decimal" id="e-cal" value="${blank ? "" : r0(e.calories)}"></label>
+      <label class="field"><span class="c-p">Protein (g)</span><input type="number" inputmode="decimal" id="e-p" value="${blank ? "" : r0(e.protein)}"></label>
+      <label class="field"><span class="c-c">Carbs (g)</span><input type="number" inputmode="decimal" id="e-c" value="${blank ? "" : r0(e.carbs)}"></label>
+      <label class="field"><span class="c-f">Fat (g)</span><input type="number" inputmode="decimal" id="e-f" value="${blank ? "" : r0(e.fat)}"></label>
     </div>
     <p class="muted small" id="e-hint" style="margin:-4px 4px 12px"></p>
     <label class="field"><span>Day</span><input type="date" id="e-day" value="${e.day}" max="${S.today}"></label>
-    ${e.details ? `<div class="card small" style="white-space:pre-line"><b>Breakdown</b><br><span class="muted">${esc(e.details)}</span></div>` : ""}
     <button class="btn" id="e-save">Save</button>
-    ${isNew ? "" : `<button class="btn danger" id="e-del">Delete meal</button>`}`,
+    ${entry && !asNew ? `<button class="btn danger" id="e-del">Delete meal</button>` : ""}`,
     (sheet) => {
       const hint = () => {
         const p = num($("#e-p", sheet).value);
@@ -563,7 +719,7 @@ function openEntryEditor(entry) {
         i.addEventListener("input", hint),
       );
       hint();
-      if (isNew) setTimeout(() => $("#e-name", sheet).focus(), 250);
+      if (blank) setTimeout(() => $("#e-name", sheet).focus(), 250);
       $("#e-save", sheet).onclick = async () => {
         const p = num($("#e-p", sheet).value);
         const c = num($("#e-c", sheet).value);
@@ -578,7 +734,10 @@ function openEntryEditor(entry) {
           protein: r0(p),
           carbs: r0(c),
           fat: r0(f),
+          items: [],
         };
+        delete updated.status;
+        delete updated.error;
         if (newDay !== e.day) {
           updated.day = newDay;
           updated.time = P.parseDay(newDay).getTime();
@@ -963,7 +1122,7 @@ function renderSettings() {
       profile: S.profile,
       goal: S.goal,
       phases: S.phases,
-      entries: await db.allEntries(),
+      entries: (await db.allEntries()).map(({ upload, ...rest }) => rest),
     };
     const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
     const file = new File([blob], `macrosnap-backup-${S.today}.json`, {
@@ -1032,3 +1191,4 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
 }
 navigator.storage?.persist?.().catch(() => {});
 setTab("today");
+resumePending();

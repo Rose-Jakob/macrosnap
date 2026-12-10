@@ -13,9 +13,11 @@ const FALLBACK_MODELS = [
   "gemini-3-flash-preview",
   "gemini-2.5-flash",
 ];
+const TIMEOUT_MS = 60000;
 
 const LS_MODELS = "ms.gemini.models";
 const LS_MODE = "ms.gemini.mode";
+const LS_NOTHINK = "ms.gemini.nothink";
 
 export const getKey = () => localStorage.getItem("ms.gemini.key") || "";
 export const setKey = (k) => {
@@ -61,29 +63,39 @@ const SCHEMA = {
 };
 
 const INSTRUCTIONS = `You are an expert sports nutritionist estimating what is in a meal.
-Identify every separate component on the plate or in the photo and estimate each portion using visual cues
+Identify every separate food or drink that is being eaten and estimate each portion using visual cues
 (a dinner plate is about 26 cm, a fork about 19 cm, a hand, the packaging). Use standard nutrition database values
 (NEVO / USDA). Include hidden calories you can reasonably expect: cooking oil, butter, sauces, dressings, sugar in drinks.
 Be realistic, do not lowball. If a nutrition label is visible, use it. If the user adds a note, it overrides what you see.
+Closed jars, tubs or supplement containers in the background are not part of the meal unless the user says so.
 Give short English names. "portion" is a human description such as "1 slice" or "150 g".
 If there is no food or drink at all, set is_food to false and items to an empty list.
 Answer with JSON only, exactly in this shape:
 {"is_food": true, "meal_name": "...", "items": [{"name": "...", "portion": "...", "grams": 0, "calories": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0}], "confidence": "low|medium|high", "notes": "one short sentence"}`;
 
-class GeminiError extends Error {
+export class GeminiError extends Error {
   constructor(
     message,
-    { status = 0, retryNextModel = false, badConfig = false } = {},
+    {
+      status = 0,
+      retryNextModel = false,
+      badConfig = false,
+      network = false,
+    } = {},
   ) {
     super(message);
     this.status = status;
     this.retryNextModel = retryNextModel;
     this.badConfig = badConfig;
+    /** true when the connection dropped (e.g. the app was closed mid-request): safe to retry later */
+    this.network = network;
   }
 }
 
 async function request(path, key, body) {
-  let res;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  let res, text;
   try {
     res = await fetch(`${BASE}/${path}`, {
       method: body ? "POST" : "GET",
@@ -92,13 +104,18 @@ async function request(path, key, body) {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
     });
-  } catch {
-    throw new GeminiError(
-      "No internet connection (or Google could not be reached).",
-    );
+    text = await res.text();
+  } catch (e) {
+    if (ctrl.signal.aborted)
+      throw new GeminiError("Google took too long to answer.", {
+        network: true,
+      });
+    throw new GeminiError("The connection was lost.", { network: true });
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await res.text();
   let data = null;
   try {
     data = JSON.parse(text);
@@ -141,7 +158,7 @@ export async function discoverModels(key = getKey(), { force = false } = {}) {
     const cached = JSON.parse(localStorage.getItem(LS_MODELS) || "null");
     if (cached?.length) return cached;
   }
-  let names = [];
+  const names = [];
   try {
     let pageToken = "";
     for (let i = 0; i < 5; i++) {
@@ -159,7 +176,8 @@ export async function discoverModels(key = getKey(), { force = false } = {}) {
       if (!pageToken) break;
     }
   } catch (e) {
-    if (e.status === 400 || e.status === 401 || e.status === 403) throw e;
+    if (e.status === 400 || e.status === 401 || e.status === 403 || e.network)
+      throw e;
     return FALLBACK_MODELS;
   }
   const skip =
@@ -202,24 +220,23 @@ function extractJSON(data) {
 }
 
 // Ways to ask for JSON, strictest first. If Google rejects one (400), the next one is tried and remembered.
-const MODES = [
-  (b) => ({
-    ...b,
-    generationConfig: {
-      responseMimeType: "application/json",
-      responseJsonSchema: SCHEMA,
-    },
-  }),
-  (b) => ({
-    ...b,
-    generationConfig: {
-      responseMimeType: "application/json",
-      responseSchema: SCHEMA,
-    },
-  }),
-  (b) => ({ ...b, generationConfig: { responseMimeType: "application/json" } }),
-  (b) => b,
+const FORMATS = [
+  { responseMimeType: "application/json", responseJsonSchema: SCHEMA },
+  { responseMimeType: "application/json", responseSchema: SCHEMA },
+  { responseMimeType: "application/json" },
+  {},
 ];
+
+function buildBody(base, mode, think) {
+  // Low thinking makes Flash answer several times faster; estimates stay good for food photos.
+  const generationConfig = {
+    ...FORMATS[mode],
+    ...(think ? { thinkingConfig: { thinkingLevel: "low" } } : {}),
+  };
+  return Object.keys(generationConfig).length
+    ? { ...base, generationConfig }
+    : base;
+}
 
 function normalize(raw) {
   const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
@@ -275,39 +292,42 @@ export async function analyzeFood(input) {
   let quotaHits = 0;
   for (const model of ordered.slice(0, 6)) {
     let mode = Number(localStorage.getItem(LS_MODE) || 0);
-    while (mode < MODES.length) {
+    let think = !localStorage.getItem(LS_NOTHINK);
+    while (mode < FORMATS.length) {
       try {
         const data = await request(
           `models/${model}:generateContent`,
           key,
-          MODES[mode](base),
+          buildBody(base, mode, think),
         );
         const result = normalize(extractJSON(data));
         localStorage.setItem("ms.gemini.lastModel", model);
         localStorage.setItem(LS_MODE, String(mode));
         return { ...result, model };
       } catch (e) {
-        lastError = e;
         if (e instanceof SyntaxError) {
           lastError = new GeminiError(
             "Gemini's answer could not be read, try again.",
+            { retryNextModel: true },
           );
           break;
         }
+        lastError = e;
+        if (e.network) throw e; // connection dropped: the caller retries when the app is back
         if (e.badConfig) {
-          mode++;
+          if (think && /think/i.test(e.message)) {
+            think = false; // this model doesn't take a thinking setting
+            localStorage.setItem(LS_NOTHINK, "1");
+          } else {
+            mode++;
+          }
           continue;
         }
         if (e.status === 429) quotaHits++;
         break;
       }
     }
-    if (!(
-      lastError?.retryNextModel ||
-      lastError?.badConfig ||
-      lastError?.message?.includes("could not be read")
-    ))
-      break;
+    if (!(lastError?.retryNextModel || lastError?.badConfig)) break;
   }
   if (quotaHits > 0 && lastError?.status === 429) {
     throw new GeminiError(
@@ -319,6 +339,5 @@ export async function analyzeFood(input) {
 
 /** Quick check used by the Settings screen. */
 export async function testKey(key) {
-  const models = await discoverModels(key, { force: true });
-  return models;
+  return discoverModels(key, { force: true });
 }

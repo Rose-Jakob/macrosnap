@@ -49,3 +49,5 @@ export async function putMany(entries) {
     t.onerror = () => reject(t.error);
   });
 }
+
+export const getEntry = (id) => run("readonly", (s) => s.get(id));
