@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = "macrosnap-v7";
+const VERSION = "macrosnap-v8";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "db.js", "planner.js", "gemini.js", "feedback.js", "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

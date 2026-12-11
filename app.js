@@ -156,6 +156,7 @@ function setTab(tab) {
     b.classList.toggle("active", b.dataset.tab === tab),
   );
   $("#snap").hidden = tab !== "today";
+  $("#add-manual").hidden = tab !== "today";
   render();
   window.scrollTo(0, 0);
 }
@@ -839,6 +840,156 @@ function openEntryEditor(entry, { asNew = false } = {}) {
   );
 }
 
+// ---------------------------------------------------------------- manual add (+ button)
+// Type it yourself: from the label (per 100 g × grams) or the totals. Products are remembered,
+// so next time it's: tap "Chicken Delhaize", type the grams, save.
+
+const loadFoods = () => load("ms.foods", []);
+const saveFoods = (f) => save("ms.foods", f.slice(0, 40));
+
+function openManual() {
+  let mode = load("ms.manual.mode", "per100"); // "per100" | "total"
+  let picked = null;
+
+  function draw(sheet) {
+    const foods = loadFoods();
+    $(".sheet-body", sheet).innerHTML = `
+      ${
+        foods.length
+          ? `<div class="section-title" style="margin-top:0">My products</div>
+        <div class="food-chips">${foods
+          .map(
+            (f, i) =>
+              `<span class="food-chip ${picked === i ? "on" : ""}"><button data-food="${i}">${esc(f.name)}</button><button data-forget="${i}" aria-label="Forget ${esc(f.name)}">×</button></span>`,
+          )
+          .join("")}</div>`
+          : ""
+      }
+      <label class="field"><span>What is it?</span><input type="text" id="m-name" placeholder="e.g. Chicken breast Delhaize" autocomplete="off"></label>
+      <div class="seg" id="m-mode">
+        <button data-m="per100" class="${mode === "per100" ? "on" : ""}">Per 100 g (label)</button>
+        <button data-m="total" class="${mode === "total" ? "on" : ""}">Total</button>
+      </div>
+      ${
+        mode === "per100"
+          ? `<label class="field"><span>How much did you eat? (g)</span><input type="number" inputmode="decimal" id="m-grams" placeholder="e.g. 599"></label>
+             <p class="muted small" style="margin:-4px 4px 8px">Per 100 g, as on the package:</p>`
+          : ""
+      }
+      <div class="grid4">
+        <label class="field"><span>kcal</span><input type="number" inputmode="decimal" id="m-cal"></label>
+        <label class="field"><span class="c-p">Protein</span><input type="number" inputmode="decimal" id="m-p"></label>
+        <label class="field"><span class="c-c">Carbs</span><input type="number" inputmode="decimal" id="m-c"></label>
+        <label class="field"><span class="c-f">Fat</span><input type="number" inputmode="decimal" id="m-f"></label>
+      </div>
+      <div class="m-total" id="m-total"></div>
+      ${mode === "per100" ? `<label class="switch"><span>Remember this product</span><input type="checkbox" id="m-keep" checked></label>` : ""}
+      <button class="btn" id="m-save">Add to ${esc(dayTitle(S.day).toLowerCase() === "today" ? "today" : dayTitle(S.day))}</button>`;
+
+    const v = (id) => num($(id, sheet).value);
+    const totals = () => {
+      let cal = v("#m-cal"),
+        p = v("#m-p"),
+        c = v("#m-c"),
+        f = v("#m-f");
+      if (!cal) cal = p * 4 + c * 4 + f * 9;
+      const k = mode === "per100" ? v("#m-grams") / 100 : 1;
+      return { calories: cal * k, protein: p * k, carbs: c * k, fat: f * k };
+    };
+    const update = () => {
+      const t = totals();
+      const g = mode === "per100" ? v("#m-grams") : 0;
+      $("#m-total", sheet).innerHTML =
+        t.calories > 0 && (mode === "total" || g > 0)
+          ? `<b>${fmt(t.calories)} kcal</b>${g ? ` for ${fmt(g)} g` : ""} · <b class="c-p">P</b> ${fmt(t.protein)}g · <b class="c-c">C</b> ${fmt(t.carbs)}g · <b class="c-f">F</b> ${fmt(t.fat)}g`
+          : `<span class="muted">${mode === "per100" ? "Fill in the grams and the label values" : "Fill in at least the kcal or the macros"}</span>`;
+    };
+    $$("input", sheet).forEach((i) => i.addEventListener("input", update));
+
+    if (picked != null && foods[picked]) {
+      const f = foods[picked];
+      $("#m-name", sheet).value = f.name;
+      $("#m-cal", sheet).value = f.per.calories || "";
+      $("#m-p", sheet).value = f.per.protein || "";
+      $("#m-c", sheet).value = f.per.carbs || "";
+      $("#m-f", sheet).value = f.per.fat || "";
+      setTimeout(() => $("#m-grams", sheet)?.focus(), 150);
+    } else setTimeout(() => $("#m-name", sheet).focus(), 250);
+    update();
+
+    $("[data-close]", sheet).onclick = closeSheet;
+    $$("[data-m]", sheet).forEach(
+      (b) =>
+        (b.onclick = () => {
+          mode = b.dataset.m;
+          save("ms.manual.mode", mode);
+          draw(sheet);
+        }),
+    );
+    $$("[data-food]", sheet).forEach(
+      (b) =>
+        (b.onclick = () => {
+          picked = Number(b.dataset.food);
+          if (mode !== "per100")
+            ((mode = "per100"), save("ms.manual.mode", mode));
+          draw(sheet);
+        }),
+    );
+    $$("[data-forget]", sheet).forEach(
+      (b) =>
+        (b.onclick = () => {
+          const all = loadFoods();
+          const gone = all.splice(Number(b.dataset.forget), 1)[0];
+          saveFoods(all);
+          picked = null;
+          draw(sheet);
+          toast(`Forgot ${gone.name}`);
+        }),
+    );
+
+    $("#m-save", sheet).onclick = async () => {
+      const name = $("#m-name", sheet).value.trim();
+      const grams = mode === "per100" ? v("#m-grams") : 0;
+      const t = totals();
+      if (mode === "per100" && !grams) return toast("Fill in how many grams");
+      if (!(t.calories > 0)) return toast("Fill in the kcal or the macros");
+
+      if (mode === "per100" && $("#m-keep", sheet)?.checked && name) {
+        const per = {
+          calories:
+            v("#m-cal") || v("#m-p") * 4 + v("#m-c") * 4 + v("#m-f") * 9,
+          protein: v("#m-p"),
+          carbs: v("#m-c"),
+          fat: v("#m-f"),
+        };
+        const rest = loadFoods().filter(
+          (f) => f.name.toLowerCase() !== name.toLowerCase(),
+        );
+        saveFoods([{ name, per }, ...rest]);
+      }
+
+      await db.putEntry({
+        id: uid(),
+        day: S.day,
+        time: timeForDay(),
+        name: (name || "Food") + (grams ? ` · ${fmt(grams)} g` : ""),
+        details: "",
+        items: [],
+        calories: r0(t.calories),
+        protein: r0(t.protein),
+        carbs: r0(t.carbs),
+        fat: r0(t.fat),
+        confidence: "",
+        thumb: "",
+      });
+      closeSheet();
+      toast(`✓ ${name || "Food"} · ${fmt(t.calories)} kcal`);
+      renderToday();
+    };
+  }
+  openSheet("Add manually", "", draw);
+}
+$("#add-manual").onclick = openManual;
 // ---------------------------------------------------------------- PLAN
 
 function targetsBox(t) {

@@ -965,3 +965,29 @@ body.row-open .snap {
 button.link { font: inherit; padding: 0; }
 .welcome-steps { padding-left: 20px; margin: 0 0 12px; }
 .welcome-steps li { margin-bottom: 8px; }
+
+/* ---------- manual add (+) ---------- */
+.add-fab {
+  position: fixed;
+  z-index: 11;
+  bottom: calc(var(--safe-b) + 91px);
+  right: calc(max(18px, calc(50vw - 262px)) + 78px);
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  transition: transform 0.1s, opacity 0.2s;
+}
+.add-fab:active { transform: scale(0.94); }
+body.row-open .add-fab { opacity: 0; pointer-events: none; }
+.food-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.food-chip { display: inline-flex; align-items: center; background: var(--bg); border-radius: 99px; font-size: 14px; font-weight: 600; }
+.food-chip button { padding: 8px 4px 8px 12px; }
+.food-chip button + button { padding: 8px 12px 8px 6px; color: var(--muted); }
+.food-chip.on { background: var(--primary); color: var(--on-primary); }
+.food-chip.on button + button { color: inherit; opacity: 0.7; }
+.m-total { background: var(--bg); border-radius: 14px; padding: 12px 14px; font-size: 15px; margin: 2px 0 12px; }
